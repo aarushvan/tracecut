@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test
+      - name: CLI smoke check
+        run: |
+          TMP=$(mktemp -d)
+          printf 'main;parse 80\nmain;encode 20\n' > "$TMP/before.folded"
+          printf 'main;parse 140\nmain;encode 15\n' > "$TMP/after.folded"
+          node bin/tracecut.mjs summary "$TMP/before.folded" --json
+          node bin/tracecut.mjs svg "$TMP/before.folded" "$TMP/after.folded" -o "$TMP/diff.svg"
+          set +e
+          node bin/tracecut.mjs diff "$TMP/before.folded" "$TMP/after.folded" --fail-on-regression 10
+          RC=$?
+          set -e
+          test "$RC" -eq 2
+          rm -rf "$TMP"

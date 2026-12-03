@@ -1,0 +1,8 @@
+.DS_Store
+node_modules/
+.taste-skill/shots/
+.taste-skill/chrome-*
+.taste-skill/consistency/
+.taste-skill/gate/
+.taste-skill/*-history.json
+coverage/

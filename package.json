@@ -1,0 +1,31 @@
+{
+  "name": "tracecut",
+  "version": "1.0.0",
+  "description": "Local-first differential flamegraph and execution-trace profiler for folded stacks, V8 .cpuprofile, and Chrome Trace JSON.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "tracecut": "./bin/tracecut.mjs"
+  },
+  "exports": {
+    ".": "./src/diff.mjs",
+    "./parser": "./src/parser.mjs",
+    "./svg": "./src/svg-export.mjs",
+    "./samples": "./src/samples.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/tracecut.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "flamegraph",
+    "profiler",
+    "performance",
+    "cpuprofile",
+    "chrome-trace",
+    "differential-flamegraph"
+  ],
+  "author": "Aarush Vankadari <aarush.mitmpl2026@learner.manipal.edu>"
+}

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracecut Studio — Zero-upload Differential Flamegraph Profiler</title>
+<meta name="description" content="Compare folded stacks, V8 .cpuprofile, and Chrome Trace Event JSON directly in your browser without uploading profile data.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #161c1a;
+    --surface: #1f2725;
+    --surface-2: #252f2c;
+    --ink: #e3e2da;
+    --muted: #8e948d;
+    --accent: #9fc7b8;
+    --accent-ink: #161c1a;
+    --border: rgba(227, 226, 218, 0.14);
+    --reg: #ef7d6c;
+    --imp: #9fc7b8;
+    --font-sans: "Host Grotesk", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  .mono { font-family: var(--font-mono); }
+  .muted { color: var(--muted); }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar__in {
+    max-width: 1360px; margin: 0 auto; padding: 0 24px; height: 64px;
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; text-decoration: none; letter-spacing: -0.02em; }
+  .brand-dots { display: inline-grid; grid-template-columns: repeat(2, 5px); gap: 3px; }
+  .brand-dots i { width: 5px; height: 5px; background: var(--accent); display: block; border-radius: 1px; }
+  .privacy-pill { font-size: 12px; color: var(--muted); border: 1px solid var(--border); padding: 4px 10px; border-radius: 4px; }
+  .spacer { flex: 1; }
+
+  .btn, select, input[type="search"] {
+    font: inherit; font-size: 13px; border-radius: 4px; height: 34px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+  }
+  .btn { padding: 0 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-weight: 500; text-decoration: none; }
+  .btn:hover:not(:disabled) { border-color: var(--accent); }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn--primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  select { padding: 0 10px; }
+  input[type="search"] { padding: 0 12px; min-width: 220px; }
+
+  .studio { max-width: 1360px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
+  .drop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .dropzone {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .dropzone.is-over { border-color: var(--accent); background: var(--surface-2); }
+  .dropzone__title { font-size: 13px; font-weight: 600; display: block; margin-bottom: 3px; }
+  .dropzone__meta { font-size: 12px; color: var(--muted); font-family: var(--font-mono); word-break: break-all; }
+  .file-label { position: relative; overflow: hidden; }
+  .file-label input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+  .paste-drawer { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px; display: grid; gap: 12px; }
+  .paste-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .paste-grid textarea {
+    width: 100%; height: 150px; background: var(--bg); color: var(--ink); border: 1px solid var(--border);
+    border-radius: 4px; padding: 10px; font-family: var(--font-mono); font-size: 12px; resize: vertical;
+  }
+
+  .status-banner { background: #3b2321; border: 1px solid #ef7d6c; color: #fce9e6; padding: 10px 14px; border-radius: 4px; font-size: 13px; font-family: var(--font-mono); }
+
+  .kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; }
+  .kpi__label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px; }
+  .kpi__val { font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+  .kpi__val[data-tone="reg"] { color: var(--reg); }
+  .kpi__val[data-tone="imp"] { color: var(--imp); }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 10px 14px;
+  }
+  .breadcrumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; min-height: 28px; font-size: 12px; }
+  .crumb-btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-family: var(--font-mono); font-size: 12px; padding: 3px 8px; border-radius: 3px; cursor: pointer;
+  }
+  .crumb-btn[aria-current="location"] { border-color: var(--accent); color: var(--accent); }
+  .crumb-sep { color: var(--muted); }
+
+  .chart-card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 12px; }
+  .legend { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); padding: 0 4px 10px; flex-wrap: wrap; }
+  .legend-swatches { display: flex; align-items: center; gap: 14px; }
+  .sw { display: inline-flex; align-items: center; gap: 6px; }
+  .sw i { width: 10px; height: 10px; display: inline-block; border-radius: 2px; }
+  #flame-canvas { display: block; width: 100%; border-radius: 4px; background: var(--bg); }
+
+  .tables-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .table-card { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 14px; overflow-x: auto; }
+  .table-card h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 7px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .fn-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  tbody tr[data-fn] { cursor: pointer; }
+  tbody tr[data-fn]:hover { background: var(--surface-2); }
+  .val-reg { color: var(--reg); font-weight: 500; }
+  .val-imp { color: var(--imp); font-weight: 500; }
+
+  .tooltip {
+    position: fixed; z-index: 50; pointer-events: none;
+    background: #101513; border: 1px solid var(--border); border-radius: 4px;
+    padding: 8px 10px; max-width: 420px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  .tip-title { font-size: 12px; font-weight: 500; color: var(--ink); margin-bottom: 4px; word-break: break-word; }
+  .tip-grid { display: grid; grid-template-columns: repeat(2, minmax(0, auto)); gap: 3px 14px; font-size: 11px; color: var(--muted); }
+
+  @media (max-width: 900px) {
+    .drop-grid, .paste-grid, .tables-grid { grid-template-columns: 1fr; }
+    .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar__in">
+    <a class="brand" href="index.html">
+      <span class="brand-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      Tracecut Studio
+    </a>
+    <span class="privacy-pill mono">Local-only · 0 bytes uploaded</span>
+    <span class="spacer"></span>
+    <label for="sample-select" class="muted" style="font-size:13px">Preset</label>
+    <select id="sample-select">
+      <option value="ast-merge">AST merge regression (Go indexer)</option>
+      <option value="http-parser">Zero-copy header parser (C++ proxy)</option>
+    </select>
+    <button type="button" class="btn" id="toggle-paste" aria-expanded="false">Paste / Edit</button>
+    <button type="button" class="btn" id="swap-profiles">Swap</button>
+    <button type="button" class="btn" id="export-svg">Download SVG</button>
+    <button type="button" class="btn btn--primary" id="export-json">Export JSON</button>
+    <a class="btn" href="index.html">Overview</a>
+  </div>
+</header>
+
+<main class="studio">
+  <div id="status-banner" class="status-banner" hidden></div>
+
+  <section class="drop-grid" aria-label="Profile files">
+    <div id="before-drop" class="dropzone">
+      <div>
+        <span class="dropzone__title">Before profile</span>
+        <span id="before-meta" class="dropzone__meta"></span>
+      </div>
+      <label class="btn file-label">Choose file<input id="before-file" type="file" accept=".folded,.txt,.cpuprofile,.json"></label>
+    </div>
+    <div id="after-drop" class="dropzone">
+      <div>
+        <span class="dropzone__title">After profile</span>
+        <span id="after-meta" class="dropzone__meta"></span>
+      </div>
+      <label class="btn file-label">Choose file<input id="after-file" type="file" accept=".folded,.txt,.cpuprofile,.json"></label>
+    </div>
+  </section>
+
+  <section id="paste-drawer" class="paste-drawer" hidden aria-label="Paste profile text">
+    <div class="paste-grid">
+      <div>
+        <label for="before-text" class="dropzone__title">Before text (.folded / JSON)</label>
+        <textarea id="before-text" spellcheck="false"></textarea>
+      </div>
+      <div>
+        <label for="after-text" class="dropzone__title">After text (.folded / JSON)</label>
+        <textarea id="after-text" spellcheck="false"></textarea>
+      </div>
+    </div>
+    <div><button type="button" class="btn btn--primary" id="apply-paste">Apply pasted profiles</button></div>
+  </section>
+
+  <section class="kpi-row" aria-label="Profile summary">
+    <div class="kpi"><span class="kpi__label">Before total</span><span id="kpi-before" class="kpi__val mono">—</span></div>
+    <div class="kpi"><span class="kpi__label">After total</span><span id="kpi-after" class="kpi__val mono">—</span></div>
+    <div class="kpi"><span class="kpi__label">Net change</span><span id="kpi-delta" class="kpi__val mono">—</span></div>
+    <div class="kpi"><span class="kpi__label">Largest self regression</span><span id="kpi-top-reg" class="kpi__val mono" style="font-size:16px">—</span></div>
+  </section>
+
+  <section class="toolbar" aria-label="Canvas controls">
+    <input id="search-input" type="search" placeholder="Search symbol (click row or type)..." aria-label="Search symbol">
+    <span id="match-readout" class="mono muted" style="font-size:12px"></span>
+    <span class="spacer"></span>
+    <button type="button" class="btn" id="normalize-toggle" aria-pressed="true">Scale: Normalized</button>
+    <button type="button" class="btn" id="orientation-toggle" aria-pressed="false">View: Flame</button>
+    <button type="button" class="btn" id="reset-zoom" disabled>Reset zoom</button>
+  </section>
+
+  <div id="breadcrumbs" class="breadcrumbs" aria-label="Zoom stack breadcrumbs"></div>
+
+  <section class="chart-card" aria-label="Differential flamegraph">
+    <div class="legend">
+      <div class="legend-swatches">
+        <span class="sw"><i style="background:#ef7d6c"></i>Regression (slower)</span>
+        <span class="sw"><i style="background:#9fc7b8"></i>Speedup (faster)</span>
+        <span class="sw"><i style="background:#36413d"></i>Unchanged</span>
+      </div>
+      <span class="muted">Click a frame to zoom · Press Esc to reset</span>
+    </div>
+    <canvas id="flame-canvas"></canvas>
+  </section>
+
+  <section class="tables-grid" aria-label="Function deltas">
+    <div class="table-card">
+      <h2>Top self-time regressions</h2>
+      <table>
+        <thead><tr><th>Symbol</th><th class="num">Before</th><th class="num">After</th><th class="num">Share delta</th></tr></thead>
+        <tbody id="regressions-body"></tbody>
+      </table>
+    </div>
+    <div class="table-card">
+      <h2>Top self-time speedups</h2>
+      <table>
+        <thead><tr><th>Symbol</th><th class="num">Before</th><th class="num">After</th><th class="num">Share delta</th></tr></thead>
+        <tbody id="speedups-body"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="tooltip" class="tooltip" hidden></div>
+<script type="module" src="web/studio.js"></script>
+</body>
+</html>

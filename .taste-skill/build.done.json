@@ -1,0 +1,11 @@
+{
+ "page": "index.html",
+ "url": null,
+ "root": null,
+ "kind": "software",
+ "category": "Local-first differential flamegraph profiler",
+ "primary": "Open the profiler",
+ "rounds": 3,
+ "start": "2026-12-01T17:37:15.968Z",
+ "by": "gate.mjs --start"
+}
