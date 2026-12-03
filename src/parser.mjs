@@ -3,19 +3,21 @@
  * Normalized output: { format, unit, totalWeight, sampleCount, stacks: Map<string, number>, metadata }
  */
 
+import { encodeStack } from './stack-key.mjs';
+
 const SYNTHETIC_ROOTS = new Set(['(root)', 'root']);
 
 function addStack(stacks, frames, weight) {
   if (!Number.isFinite(weight) || weight <= 0 || frames.length === 0) {
     return 0;
   }
-  const key = frames.join(';');
+  const key = encodeStack(frames);
   stacks.set(key, (stacks.get(key) || 0) + weight);
   return weight;
 }
 
 function shortSource(url) {
-  if (!url) {
+  if (typeof url !== 'string' || !url) {
     return '';
   }
   const cleaned = url.replace(/^file:\/\//, '');
@@ -27,7 +29,7 @@ function formatCallFrame(cf, includeLocations = false) {
   if (!cf || typeof cf !== 'object') {
     return '(unknown)';
   }
-  const fn = cf.functionName && cf.functionName.trim() ? cf.functionName.trim() : '(anonymous)';
+  const fn = (typeof cf.functionName === 'string' && cf.functionName.trim()) || '(anonymous)';
   if (!includeLocations || !cf.url) {
     return fn;
   }
@@ -93,7 +95,7 @@ export function parseCpuProfile(data, options = {}) {
     }
   }
 
-  for (const node of data.nodes) {
+  for (const node of nodeMap.values()) {
     if (Array.isArray(node.children)) {
       for (const childId of node.children) {
         if (!parentMap.has(childId)) {
@@ -141,15 +143,15 @@ export function parseCpuProfile(data, options = {}) {
         continue;
       }
       const weight = hasDeltas ? Math.max(0, Number(data.timeDeltas[i]) || 0) : 1;
-      if (weight > 0) {
+      if (Number.isFinite(weight) && weight > 0) {
         totalWeight += addStack(stacks, frames, weight);
         sampleCount += 1;
       }
     }
   } else {
-    for (const node of data.nodes) {
+    for (const node of nodeMap.values()) {
       const hits = Number(node.hitCount) || 0;
-      if (hits > 0) {
+      if (Number.isFinite(hits) && hits > 0) {
         const frames = resolveStack(node.id);
         totalWeight += addStack(stacks, frames, hits);
         sampleCount += 1;
@@ -247,7 +249,7 @@ export function parseChromeTrace(data) {
 
       if (ev.ph === 'X') {
         const dur = Number(ev.dur) || 0;
-        if (dur <= 0) {
+        if (!Number.isFinite(dur) || dur <= 0 || !Number.isFinite(ev.ts + dur)) {
           continue;
         }
         stack.push({
@@ -324,6 +326,7 @@ export function parseProfile(input, options = {}) {
     if (Array.isArray(input.traceEvents)) {
       return parseChromeTrace(input);
     }
+    throw new Error('Unrecognized JSON profile: expected V8 .cpuprofile or Chrome Trace JSON.');
   }
   if (Array.isArray(input)) {
     return parseChromeTrace(input);

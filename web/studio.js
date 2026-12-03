@@ -1,5 +1,5 @@
-import { parseProfile } from '../src/parser.mjs';
-import { diffProfiles } from '../src/diff.mjs';
+import { appendFrame, decodeStack } from '../src/stack-key.mjs';
+import { compareProfiles } from './compare.js';
 import { renderDiffSvg } from '../src/svg-export.mjs';
 import { SAMPLES } from '../src/samples.mjs';
 
@@ -12,6 +12,11 @@ const els = {
   beforeMeta: document.getElementById('before-meta'),
   afterMeta: document.getElementById('after-meta'),
   searchInput: document.getElementById('search-input'),
+  searchResults: document.getElementById('search-results'),
+  inspector: document.getElementById('inspector'),
+  callers: document.getElementById('inspector-callers'),
+  selected: document.getElementById('inspector-selected'),
+  callees: document.getElementById('inspector-callees'),
   matchReadout: document.getElementById('match-readout'),
   normalizeBtn: document.getElementById('normalize-toggle'),
   orientationBtn: document.getElementById('orientation-toggle'),
@@ -41,8 +46,10 @@ const state = {
   afterRaw: SAMPLES['ast-merge'].after,
   beforeLabel: 'before.folded (builtin: ast-merge)',
   afterLabel: 'after.folded (builtin: ast-merge)',
-  beforeProfile: null,
-  afterProfile: null,
+  comparison: null,
+  exportTitle: '',
+  symbols: new Map(),
+  selectedSymbol: null,
   diff: null,
   normalize: true,
   icicle: false,
@@ -94,7 +101,7 @@ function findNodeByPath(root, targetPath) {
   if (!targetPath) {
     return root;
   }
-  const parts = targetPath.split(';');
+  const parts = decodeStack(targetPath);
   let cur = root;
   for (const part of parts) {
     const next = cur.children.get(part);
@@ -106,32 +113,67 @@ function findNodeByPath(root, targetPath) {
   return cur;
 }
 
-function recompute() {
+async function recompute() {
+  state.comparison?.abort();
+  const comparison = new AbortController();
+  state.comparison = comparison;
+  const { beforeRaw, afterRaw, beforeLabel, afterLabel, normalize } = state;
   els.statusBanner.hidden = true;
-  try {
-    state.beforeProfile = parseProfile(state.beforeRaw);
-    state.afterProfile = parseProfile(state.afterRaw);
-  } catch (err) {
-    els.statusBanner.textContent = err.message;
+  els.exportSvgBtn.disabled = true;
+  els.exportJsonBtn.disabled = true;
+
+  // Display feedback only if the computation is still pending after a brief delay.
+  const timer = setTimeout(() => {
+    els.statusBanner.dataset.state = 'computing';
+    els.statusBanner.textContent = 'Parsing profiles and computing the diff…';
     els.statusBanner.hidden = false;
-    return;
+  }, 120);
+
+  try {
+    const { beforeFormat, afterFormat, diff } = await compareProfiles(
+      { beforeRaw, afterRaw, normalize }, { signal: comparison.signal }
+    );
+    if (comparison.signal.aborted) {
+      return;
+    }
+    state.diff = diff;
+    state.symbols = new Map(diff.functionDeltas.map((symbol) => [symbol.name, symbol]));
+    state.exportTitle = `Tracecut Diff: ${beforeLabel} vs ${afterLabel}`;
+    state.hoveredRect = null;
+    els.tooltip.hidden = true;
+
+    if (findNodeByPath(diff.root, state.zoomPath) === diff.root) {
+      state.zoomPath = '';
+    }
+
+    els.beforeMeta.textContent = `${beforeLabel} · ${beforeFormat} · ${fmtNum(diff.beforeTotal, diff.unit)}`;
+    els.afterMeta.textContent = `${afterLabel} · ${afterFormat} · ${fmtNum(diff.afterTotal, diff.unit)}`;
+
+    if (!state.symbols.has(state.selectedSymbol)) {
+      state.selectedSymbol = diff.regressions[0]?.name ?? diff.speedups[0]?.name ??
+        diff.functionDeltas[0]?.name ?? null;
+    }
+    renderKpis();
+    renderBreadcrumbs();
+    renderTables();
+    renderSearchResults();
+    renderInspector();
+    drawCanvas();
+    els.statusBanner.hidden = true;
+    els.exportSvgBtn.disabled = false;
+    els.exportJsonBtn.disabled = false;
+  } catch (err) {
+    if (!comparison.signal.aborted) {
+      els.statusBanner.dataset.state = 'error';
+      els.statusBanner.textContent = err.message;
+      els.statusBanner.hidden = false;
+    }
+  } finally {
+    clearTimeout(timer);
+    if (state.comparison === comparison) {
+      state.comparison = null;
+    }
   }
-
-  state.diff = diffProfiles(state.beforeProfile, state.afterProfile, {
-    normalize: state.normalize
-  });
-
-  if (state.zoomPath && findNodeByPath(state.diff.root, state.zoomPath) === state.diff.root) {
-    state.zoomPath = '';
-  }
-
-  els.beforeMeta.textContent = `${state.beforeLabel} · ${state.beforeProfile.format} · ${fmtNum(state.beforeProfile.totalWeight, state.beforeProfile.unit)}`;
-  els.afterMeta.textContent = `${state.afterLabel} · ${state.afterProfile.format} · ${fmtNum(state.afterProfile.totalWeight, state.afterProfile.unit)}`;
-
-  renderKpis();
-  renderBreadcrumbs();
-  renderTables();
-  drawCanvas();
 }
 
 function renderKpis() {
@@ -153,12 +195,12 @@ function renderKpis() {
 }
 
 function renderBreadcrumbs() {
-  const parts = state.zoomPath ? state.zoomPath.split(';') : [];
+  const parts = state.zoomPath ? decodeStack(state.zoomPath) : [];
   const items = [{ label: 'all', path: '' }];
-  let acc = [];
+  let path = '';
   for (const part of parts) {
-    acc.push(part);
-    items.push({ label: part, path: acc.join(';') });
+    path = appendFrame(path, part);
+    items.push({ label: part, path });
   }
   els.breadcrumbs.innerHTML = items
     .map((item, idx) => {
@@ -187,7 +229,7 @@ function renderTableRows(tbody, list, unit, isReg) {
   tbody.innerHTML = list.slice(0, 12).map((row) => {
     const cls = isReg ? 'val-reg' : 'val-imp';
     return `<tr data-fn="${escapeHtml(row.name)}">
-      <td class="mono fn-cell" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</td>
+      <td class="mono fn-cell"><button type="button" class="symbol-btn" title="${escapeHtml(row.name)}">${escapeHtml(row.name)}</button></td>
       <td class="mono num">${fmtNum(row.beforeSelf, unit)}</td>
       <td class="mono num">${fmtNum(row.afterSelf, unit)}</td>
       <td class="mono num ${cls}">${fmtSigned(row.deltaSelfSharePct, 2)}pp</td>
@@ -204,18 +246,131 @@ function renderTables() {
   renderTableRows(els.speedupsBody, d.speedups, d.unit, false);
 }
 
-function collectVisibleDepth(node) {
-  let max = 0;
-  function walk(n, d) {
-    if (d > max) {
-      max = d;
+function formatWeightDelta(delta) {
+  const unit = state.diff.unit;
+  const scale = unit === 'us' && Math.abs(delta) >= 1000 ? 1000 : 1;
+  const suffix = scale === 1000 ? 'ms' : unit;
+  const value = delta / scale;
+  return `${fmtSigned(value, Number.isInteger(value) ? 0 : 2)} ${suffix}`;
+}
+
+function renderEdges(container, edges, empty, entry) {
+  const rows = document.createDocumentFragment();
+  function addRow(name, delta, isSymbol) {
+    const item = document.createElement('li');
+    const label = document.createElement(isSymbol ? 'button' : 'span');
+    label.textContent = name;
+    label.className = 'mono';
+    if (isSymbol) {
+      label.type = 'button';
+      label.classList.add('symbol-btn');
+      label.dataset.fn = name;
     }
-    for (const c of n.childrenList || []) {
-      walk(c, d + 1);
+    const value = document.createElement('span');
+    value.className = `mono ${delta > 0 ? 'val-reg' : delta < 0 ? 'val-imp' : 'muted'}`;
+    value.textContent = formatWeightDelta(delta);
+    item.append(label, value);
+    rows.append(item);
+  }
+
+  for (const edge of edges) {
+    addRow(edge.name, edge.deltaTotal, true);
+  }
+  if (entry && (entry.beforeTotal || entry.afterTotal)) {
+    addRow('Stack entry', entry.deltaTotal, false);
+  }
+
+  if (rows.childElementCount) {
+    const list = document.createElement('ul');
+    list.append(rows);
+    container.replaceChildren(list);
+  } else {
+    container.innerHTML = `<p class="muted">${empty}</p>`;
+  }
+}
+
+function renderInspector() {
+  const symbol = state.symbols.get(state.selectedSymbol);
+  if (!symbol) {
+    els.selected.innerHTML = '<p class="muted">Choose a symbol to inspect its calls.</p>';
+    els.callers.replaceChildren();
+    els.callees.replaceChildren();
+    return;
+  }
+
+  els.selected.innerHTML = `
+    <p class="mono inspector__symbol">${escapeHtml(symbol.name)}</p>
+    <dl class="inspector__metrics">
+      <div><dt>Inclusive delta</dt><dd class="mono">${formatWeightDelta(symbol.deltaTotal)}</dd></div>
+      <div><dt>Self delta</dt><dd class="mono">${formatWeightDelta(symbol.deltaSelf)}</dd></div>
+    </dl>`;
+  renderEdges(els.callers, symbol.callers, 'No direct callers', symbol.entry);
+  renderEdges(els.callees, symbol.callees, 'No direct callees');
+
+  for (const row of document.querySelectorAll('tr[data-fn]')) {
+    const button = row.querySelector('button');
+    if (row.dataset.fn === symbol.name) {
+      button.setAttribute('aria-current', 'true');
+    } else {
+      button.removeAttribute('aria-current');
     }
   }
-  walk(node, 0);
-  return max;
+}
+
+function renderSearchResults(selectUnique = false) {
+  const query = state.search.trim().toLowerCase();
+  els.searchResults.replaceChildren(new Option('Choose a matching symbol', ''));
+  els.searchResults.hidden = true;
+  if (!query) {
+    return;
+  }
+
+  let count = 0;
+  let exact;
+  for (const name of state.symbols.keys()) {
+    const lowerName = name.toLowerCase();
+    if (lowerName.includes(query)) {
+      count += 1;
+      if (count <= 50) {
+        els.searchResults.add(new Option(name, name));
+      }
+      if (lowerName === query) {
+        exact = name;
+      }
+    }
+  }
+  if (count > 50) {
+    els.searchResults.options[0].textContent = 'First 50 matches · refine search for more';
+  }
+  if (exact && !Array.from(els.searchResults.options).some((option) => option.value === exact)) {
+    els.searchResults.add(new Option(exact, exact), 1);
+  }
+
+  els.searchResults.hidden = count === 0;
+  if (selectUnique) {
+    const match = exact ?? (count === 1 ? els.searchResults.options[1].value : null);
+    if (match !== null) {
+      selectSymbol(match);
+    }
+  }
+  els.searchResults.value = state.selectedSymbol;
+  if (els.searchResults.selectedIndex === -1) {
+    els.searchResults.selectedIndex = 0;
+  }
+}
+
+function selectSymbol(name, highlight = false) {
+  if (!state.symbols.has(name)) {
+    return;
+  }
+  state.selectedSymbol = name;
+  if (highlight) {
+    state.search = name;
+    els.searchInput.value = name;
+    renderSearchResults();
+    drawCanvas();
+  }
+  renderInspector();
 }
 
 function drawCanvas() {
@@ -225,14 +380,13 @@ function drawCanvas() {
     return;
   }
   const zoomNode = findNodeByPath(d.root, state.zoomPath);
-  const depthCount = Math.max(4, collectVisibleDepth(zoomNode) + 1);
+  const depthCount = Math.max(4, zoomNode.subtreeDepth + 1);
   const rowH = 26;
   const pad = 12;
   const cssHeight = Math.max(260, depthCount * rowH + pad * 2);
-  const cssWidth = canvas.parentElement.clientWidth || 960;
+  const cssWidth = canvas.clientWidth || 960;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
 
-  canvas.style.width = `${cssWidth}px`;
   canvas.style.height = `${cssHeight}px`;
   canvas.width = Math.round(cssWidth * dpr);
   canvas.height = Math.round(cssHeight * dpr);
@@ -245,11 +399,11 @@ function drawCanvas() {
   const scaleSpan = Math.max(zoomNode.beforeTotal, zoomNode.afterTotal, 1);
   const query = state.search.trim().toLowerCase();
   let matchedSharePct = 0;
-  const matchedLeaves = new Set();
+  let matchedCount = 0;
 
   state.rects = [];
 
-  function walk(node, relDepth, x0) {
+  function walk(node, relDepth, x0, ancestorMatched) {
     const span = Math.max(node.beforeTotal, node.afterTotal);
     const w = (span / scaleSpan) * chartW;
     if (w < 1.2) {
@@ -260,20 +414,10 @@ function drawCanvas() {
     const x = pad + x0;
     const h = rowH - 2;
 
-    const isMatch = query.length > 0 && node.name.toLowerCase().includes(query);
-    if (isMatch && node.depth > 0) {
-      let ancestorMatched = false;
-      const parts = node.path.split(';');
-      for (let i = 0; i < parts.length - 1; i++) {
-        if (parts[i].toLowerCase().includes(query)) {
-          ancestorMatched = true;
-          break;
-        }
-      }
-      if (!ancestorMatched && !matchedLeaves.has(node.path)) {
-        matchedLeaves.add(node.path);
-        matchedSharePct += Math.max(node.afterSharePct, node.beforeSharePct);
-      }
+    const isMatch = node.depth > 0 && query.length > 0 && node.name.toLowerCase().includes(query);
+    if (isMatch && !ancestorMatched) {
+      matchedCount += 1;
+      matchedSharePct += Math.max(node.afterSharePct, node.beforeSharePct);
     }
 
     const color = deltaColor(
@@ -307,15 +451,15 @@ function drawCanvas() {
     let childX = x0;
     for (const child of node.childrenList || []) {
       const childSpan = Math.max(child.beforeTotal, child.afterTotal);
-      walk(child, relDepth + 1, childX);
+      walk(child, relDepth + 1, childX, ancestorMatched || isMatch);
       childX += (childSpan / scaleSpan) * chartW;
     }
   }
 
-  walk(zoomNode, 0, 0);
+  walk(zoomNode, 0, 0, false);
 
   if (query.length > 0) {
-    els.matchReadout.textContent = `${matchedLeaves.size} branch(es) · ${matchedSharePct.toFixed(1)}% max span`;
+    els.matchReadout.textContent = `${matchedCount} branch(es) · ${matchedSharePct.toFixed(1)}% max span`;
   } else {
     els.matchReadout.textContent = `${d.nodeCount} frames`;
   }
@@ -342,7 +486,7 @@ function updateTooltip(hit, clientX, clientY) {
   const n = hit.node;
   const unit = state.diff.unit;
   els.tooltip.innerHTML = `
-    <div class="tip-title mono">${escapeHtml(n.path || 'all')}</div>
+    <div class="tip-title mono">${escapeHtml(n.path ? decodeStack(n.path).join(' / ') : 'all')}</div>
     <div class="tip-grid mono">
       <span>Before: ${fmtNum(n.beforeTotal, unit)} (${n.beforeSharePct.toFixed(1)}%)</span>
       <span>After: ${fmtNum(n.afterTotal, unit)} (${n.afterSharePct.toFixed(1)}%)</span>
@@ -429,7 +573,15 @@ els.sampleSelect.addEventListener('change', () => {
 
 els.searchInput.addEventListener('input', () => {
   state.search = els.searchInput.value;
+  renderSearchResults(true);
   drawCanvas();
+});
+
+els.searchResults.addEventListener('change', () => selectSymbol(els.searchResults.value));
+els.searchInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !els.searchResults.hidden) {
+    els.searchResults.focus();
+  }
 });
 
 els.normalizeBtn.addEventListener('click', () => {
@@ -495,10 +647,15 @@ els.breadcrumbs.addEventListener('click', (e) => {
     if (!tr) {
       return;
     }
-    els.searchInput.value = tr.dataset.fn;
-    state.search = tr.dataset.fn;
-    drawCanvas();
+    selectSymbol(tr.dataset.fn, true);
   });
+});
+
+els.inspector.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-fn]');
+  if (button) {
+    selectSymbol(button.dataset.fn, true);
+  }
 });
 
 els.canvas.addEventListener('mousemove', (e) => {
@@ -525,6 +682,10 @@ els.canvas.addEventListener('click', (e) => {
     return;
   }
   state.zoomPath = hit.node.path;
+  if (hit.node.depth > 0) {
+    selectSymbol(hit.node.name);
+    renderSearchResults();
+  }
   renderBreadcrumbs();
   drawCanvas();
 });
@@ -542,7 +703,7 @@ els.exportSvgBtn.addEventListener('click', () => {
     return;
   }
   const svg = renderDiffSvg(state.diff, {
-    title: `Tracecut Diff: ${state.beforeLabel} vs ${state.afterLabel}`,
+    title: state.exportTitle,
     icicle: state.icicle
   });
   downloadFile('tracecut-diff.svg', svg, 'image/svg+xml');

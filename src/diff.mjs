@@ -2,6 +2,8 @@
  * Differential call-tree builder, normalization math, and hotspot ranking.
  */
 
+import { appendFrame, decodeStack } from './stack-key.mjs';
+
 function createNode(name, path, depth) {
   return {
     name,
@@ -21,20 +23,18 @@ function createNode(name, path, depth) {
 }
 
 function insertStack(root, stackKey, weight, side) {
-  const frames = stackKey.split(';');
+  const frames = decodeStack(stackKey);
   if (side === 'before') {
     root.beforeTotal += weight;
   } else {
     root.afterTotal += weight;
   }
   let node = root;
-  const parts = [];
   for (let i = 0; i < frames.length; i++) {
     const name = frames[i];
-    parts.push(name);
     let child = node.children.get(name);
     if (!child) {
-      child = createNode(name, parts.join(';'), i + 1);
+      child = createNode(name, appendFrame(node.path, name), i + 1);
       node.children.set(name, child);
     }
     if (side === 'before') {
@@ -49,6 +49,35 @@ function insertStack(root, stackKey, weight, side) {
   } else {
     node.afterSelf += weight;
   }
+}
+
+function getSymbol(symbols, name) {
+  let symbol = symbols.get(name);
+  if (!symbol) {
+    symbol = {
+      name,
+      beforeSelf: 0,
+      afterSelf: 0,
+      beforeTotal: 0,
+      afterTotal: 0,
+      paths: 0,
+      entry: { beforeTotal: 0, afterTotal: 0 },
+      callers: new Map(),
+      callees: new Map()
+    };
+    symbols.set(name, symbol);
+  }
+  return symbol;
+}
+
+function addEdge(edges, name, node) {
+  let edge = edges.get(name);
+  if (!edge) {
+    edge = { name, beforeTotal: 0, afterTotal: 0 };
+    edges.set(name, edge);
+  }
+  edge.beforeTotal += node.beforeTotal;
+  edge.afterTotal += node.afterTotal;
 }
 
 export function diffProfiles(beforeProfile, afterProfile, options = {}) {
@@ -73,44 +102,33 @@ export function diffProfiles(beforeProfile, afterProfile, options = {}) {
   const nodes = [];
   const byFunction = new Map();
 
-  function finalize(node) {
+  function finalize(node, parentSymbol) {
     node.deltaSelf = node.afterSelf - node.beforeSelf;
     node.deltaTotal = node.afterTotal - node.beforeTotal;
     node.beforeSharePct = (node.beforeTotal / denomBefore) * 100;
     node.afterSharePct = (node.afterTotal / denomAfter) * 100;
     node.deltaSharePct = node.afterSharePct - node.beforeSharePct;
 
+    let symbol;
     if (node.depth > 0) {
-      if (Math.abs(node.deltaTotal) > maxAbsDeltaTotal) {
-        maxAbsDeltaTotal = Math.abs(node.deltaTotal);
-      }
-      if (node.depth > maxDepth) {
-        maxDepth = node.depth;
-      }
+      maxAbsDeltaTotal = Math.max(maxAbsDeltaTotal, Math.abs(node.deltaTotal));
+      maxDepth = Math.max(maxDepth, node.depth);
       nodes.push(node);
 
-      let agg = byFunction.get(node.name);
-      if (!agg) {
-        agg = {
-          name: node.name,
-          beforeSelf: 0,
-          afterSelf: 0,
-          deltaSelf: 0,
-          beforeSelfSharePct: 0,
-          afterSelfSharePct: 0,
-          deltaSelfSharePct: 0,
-          deltaSharePct: 0,
-          paths: 0
-        };
-        byFunction.set(node.name, agg);
+      symbol = getSymbol(byFunction, node.name);
+      symbol.beforeSelf += node.beforeSelf;
+      symbol.afterSelf += node.afterSelf;
+      symbol.beforeTotal += node.beforeTotal;
+      symbol.afterTotal += node.afterTotal;
+      symbol.paths += 1;
+
+      if (parentSymbol) {
+        addEdge(symbol.callers, parentSymbol.name, node);
+        addEdge(parentSymbol.callees, node.name, node);
+      } else {
+        symbol.entry.beforeTotal += node.beforeTotal;
+        symbol.entry.afterTotal += node.afterTotal;
       }
-      agg.beforeSelf += node.beforeSelf;
-      agg.afterSelf += node.afterSelf;
-      agg.deltaSelf = agg.afterSelf - agg.beforeSelf;
-      agg.beforeSelfSharePct = (agg.beforeSelf / denomBefore) * 100;
-      agg.afterSelfSharePct = (agg.afterSelf / denomAfter) * 100;
-      agg.deltaSelfSharePct = agg.afterSelfSharePct - agg.beforeSelfSharePct;
-      agg.paths += 1;
     }
 
     const sortedChildren = [...node.children.values()].sort((a, b) => {
@@ -119,14 +137,42 @@ export function diffProfiles(beforeProfile, afterProfile, options = {}) {
       return bMax - aMax || a.name.localeCompare(b.name);
     });
     node.childrenList = sortedChildren;
+    node.subtreeDepth = 0;
     for (const child of sortedChildren) {
-      finalize(child);
+      finalize(child, symbol);
+      node.subtreeDepth = Math.max(node.subtreeDepth, child.subtreeDepth + 1);
     }
   }
 
   finalize(root);
 
+  function finalizeContribution(contribution) {
+    contribution.deltaTotal = contribution.afterTotal - contribution.beforeTotal;
+    contribution.beforeSharePct = (contribution.beforeTotal / denomBefore) * 100;
+    contribution.afterSharePct = (contribution.afterTotal / denomAfter) * 100;
+    contribution.deltaSharePct = contribution.afterSharePct - contribution.beforeSharePct;
+    return contribution;
+  }
+
+  function rankEdges(edges) {
+    return [...edges.values()].map(finalizeContribution).sort((a, b) =>
+      Math.abs(b.deltaTotal) - Math.abs(a.deltaTotal) ||
+      Math.max(b.beforeTotal, b.afterTotal) - Math.max(a.beforeTotal, a.afterTotal) ||
+      a.name.localeCompare(b.name));
+  }
+
   const functionDeltas = [...byFunction.values()];
+  for (const symbol of functionDeltas) {
+    finalizeContribution(symbol);
+    symbol.deltaSelf = symbol.afterSelf - symbol.beforeSelf;
+    symbol.beforeSelfSharePct = (symbol.beforeSelf / denomBefore) * 100;
+    symbol.afterSelfSharePct = (symbol.afterSelf / denomAfter) * 100;
+    symbol.deltaSelfSharePct = symbol.afterSelfSharePct - symbol.beforeSelfSharePct;
+    finalizeContribution(symbol.entry);
+    symbol.callers = rankEdges(symbol.callers);
+    symbol.callees = rankEdges(symbol.callees);
+  }
+
   const regressions = [...functionDeltas]
     .filter((f) => f.deltaSelf > 0)
     .sort((a, b) => b.deltaSelf - a.deltaSelf || a.name.localeCompare(b.name));
@@ -167,7 +213,7 @@ export function summarizeProfile(profile, topN = 15) {
   const stackEntries = [];
 
   for (const [path, weight] of profile.stacks.entries()) {
-    const frames = path.split(';');
+    const frames = decodeStack(path);
     const leaf = frames[frames.length - 1];
     stackEntries.push({
       path,
