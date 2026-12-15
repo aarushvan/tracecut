@@ -54,17 +54,17 @@ npm test
 
 ## Throughput
 
-One local run on Apple M5 (darwin/arm64), Node v26.9.0. Each row measures parsing two generated profiles with 100,000 samples each, then computing one normalized diff. Input generation is outside the timings.
+Median of five local runs on Apple M5 (darwin/arm64), Node v24.24.0. Each row measures parsing two generated profiles with 100,000 samples each, then computing one normalized diff. Input generation is outside the timings.
 
 ```bash
-node bench/bench.mjs
+for i in 1 2 3 4 5; do node bench/bench.mjs; done
 ```
 
 | Format | Parse (ms) | Diff (ms) | Total (ms) | Samples/sec |
 | --- | ---: | ---: | ---: | ---: |
-| Folded | 91.00 | 7.53 | 98.53 | 2,029,869 |
-| V8 .cpuprofile | 77.69 | 0.22 | 77.91 | 2,566,995 |
-| Chrome Trace JSON | 93.70 | 0.16 | 93.86 | 2,130,828 |
+| Folded | 98.21 | 4.25 | 102.50 | 1,951,232 |
+| V8 .cpuprofile | 86.55 | 0.25 | 86.81 | 2,304,011 |
+| Chrome Trace JSON | 102.24 | 0.18 | 102.40 | 1,953,032 |
 
 ## License
 
