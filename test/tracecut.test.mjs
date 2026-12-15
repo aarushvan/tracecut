@@ -480,3 +480,30 @@ test('folded stacks whose first frame starts with a bracket are not treated as J
   assert.deepEqual([...parsed.stacks], [['[unknown];main;leaf', 5]]);
   assert.throws(() => parseProfile('[{"nodes": ['), /Malformed JSON profile/);
 });
+
+test('deep folded stacks diff and render without stack overflow', () => {
+  const frames = Array.from({ length: 15000 }, (_, i) => `frame ${i}`);
+  const profile = parseFolded(`${frames.join(';')} 3`);
+  const diff = diffProfiles(profile, profile, { normalize: true });
+  assert.equal(diff.maxDepth, 15000);
+  assert.equal(diff.root.subtreeDepth, 15000);
+
+  const root = {
+    depth: 0, name: 'all', path: '', beforeTotal: 1, afterTotal: 1,
+    deltaTotal: 0, deltaSharePct: 0, childrenList: []
+  };
+  let node = root;
+  for (let depth = 1; depth <= 15000; depth++) {
+    const child = {
+      depth, name: 'leaf', path: 'leaf', beforeTotal: 1, afterTotal: 1,
+      deltaTotal: 0, deltaSharePct: 0, childrenList: []
+    };
+    node.childrenList.push(child);
+    node = child;
+  }
+  const svg = renderDiffSvg({
+    maxDepth: 15000, maxAbsDeltaTotal: 1, beforeTotal: 1, afterTotal: 1,
+    overallDelta: 0, overallDeltaPct: 0, unit: 'samples', root
+  });
+  assert.match(svg, /<\/svg>$/);
+});

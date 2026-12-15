@@ -102,45 +102,56 @@ export function diffProfiles(beforeProfile, afterProfile, options = {}) {
   const nodes = [];
   const byFunction = new Map();
 
-  function finalize(node, parentSymbol) {
-    node.deltaSelf = node.afterSelf - node.beforeSelf;
-    node.deltaTotal = node.afterTotal - node.beforeTotal;
-    node.beforeSharePct = (node.beforeTotal / denomBefore) * 100;
-    node.afterSharePct = (node.afterTotal / denomAfter) * 100;
-    node.deltaSharePct = node.afterSharePct - node.beforeSharePct;
+  function finalize(rootNode) {
+    const order = [];
+    const stack = [{ node: rootNode, parentSymbol: undefined }];
+    while (stack.length > 0) {
+      const { node, parentSymbol } = stack.pop();
+      order.push(node);
+      node.deltaSelf = node.afterSelf - node.beforeSelf;
+      node.deltaTotal = node.afterTotal - node.beforeTotal;
+      node.beforeSharePct = (node.beforeTotal / denomBefore) * 100;
+      node.afterSharePct = (node.afterTotal / denomAfter) * 100;
+      node.deltaSharePct = node.afterSharePct - node.beforeSharePct;
 
-    let symbol;
-    if (node.depth > 0) {
-      maxAbsDeltaTotal = Math.max(maxAbsDeltaTotal, Math.abs(node.deltaTotal));
-      maxDepth = Math.max(maxDepth, node.depth);
-      nodes.push(node);
+      let symbol;
+      if (node.depth > 0) {
+        maxAbsDeltaTotal = Math.max(maxAbsDeltaTotal, Math.abs(node.deltaTotal));
+        maxDepth = Math.max(maxDepth, node.depth);
+        nodes.push(node);
 
-      symbol = getSymbol(byFunction, node.name);
-      symbol.beforeSelf += node.beforeSelf;
-      symbol.afterSelf += node.afterSelf;
-      symbol.beforeTotal += node.beforeTotal;
-      symbol.afterTotal += node.afterTotal;
-      symbol.paths += 1;
+        symbol = getSymbol(byFunction, node.name);
+        symbol.beforeSelf += node.beforeSelf;
+        symbol.afterSelf += node.afterSelf;
+        symbol.beforeTotal += node.beforeTotal;
+        symbol.afterTotal += node.afterTotal;
+        symbol.paths += 1;
 
-      if (parentSymbol) {
-        addEdge(symbol.callers, parentSymbol.name, node);
-        addEdge(parentSymbol.callees, node.name, node);
-      } else {
-        symbol.entry.beforeTotal += node.beforeTotal;
-        symbol.entry.afterTotal += node.afterTotal;
+        if (parentSymbol) {
+          addEdge(symbol.callers, parentSymbol.name, node);
+          addEdge(parentSymbol.callees, node.name, node);
+        } else {
+          symbol.entry.beforeTotal += node.beforeTotal;
+          symbol.entry.afterTotal += node.afterTotal;
+        }
+      }
+
+      const sortedChildren = [...node.children.values()].sort((a, b) => {
+        const aMax = Math.max(a.afterTotal, a.beforeTotal);
+        const bMax = Math.max(b.afterTotal, b.beforeTotal);
+        return bMax - aMax || a.name.localeCompare(b.name);
+      });
+      node.childrenList = sortedChildren;
+      node.subtreeDepth = 0;
+      for (let i = sortedChildren.length - 1; i >= 0; i--) {
+        stack.push({ node: sortedChildren[i], parentSymbol: symbol });
       }
     }
-
-    const sortedChildren = [...node.children.values()].sort((a, b) => {
-      const aMax = Math.max(a.afterTotal, a.beforeTotal);
-      const bMax = Math.max(b.afterTotal, b.beforeTotal);
-      return bMax - aMax || a.name.localeCompare(b.name);
-    });
-    node.childrenList = sortedChildren;
-    node.subtreeDepth = 0;
-    for (const child of sortedChildren) {
-      finalize(child, symbol);
-      node.subtreeDepth = Math.max(node.subtreeDepth, child.subtreeDepth + 1);
+    for (let i = order.length - 1; i >= 0; i--) {
+      const node = order[i];
+      for (const child of node.childrenList) {
+        node.subtreeDepth = Math.max(node.subtreeDepth, child.subtreeDepth + 1);
+      }
     }
   }
 

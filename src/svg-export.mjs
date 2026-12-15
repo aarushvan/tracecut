@@ -43,40 +43,48 @@ export function renderDiffSvg(diff, options = {}) {
   const scaleTotal = Math.max(diff.root.beforeTotal, diff.root.afterTotal, 1);
   const rects = [];
 
-  function walk(node, xOffset, spanWeight) {
-    const nodeSpan = Math.max(node.afterTotal, node.beforeTotal);
-    const w = (nodeSpan / scaleTotal) * chartWidth;
-    if (w < 0.75) {
-      return;
-    }
+  function walk(rootNode) {
+    const stack = [[rootNode, 0]];
+    while (stack.length > 0) {
+      const [node, xOffset] = stack.pop();
+      const nodeSpan = Math.max(node.afterTotal, node.beforeTotal);
+      const w = (nodeSpan / scaleTotal) * chartWidth;
+      if (w < 0.75) {
+        continue;
+      }
 
-    const rowIdx = icicle ? node.depth : (totalDepth - 1 - node.depth);
-    const y = headerH + rowIdx * rowHeight;
-    const x = padX + xOffset;
-    const fill = node.depth === 0 ? '#27312e' : deltaColor(node.deltaTotal, diff.maxAbsDeltaTotal);
-    const sign = node.deltaTotal > 0 ? '+' : '';
-    const tip = `${node.path || 'all'} | before=${node.beforeTotal.toFixed(1)} | after=${node.afterTotal.toFixed(1)} | delta=${sign}${node.deltaTotal.toFixed(1)} (${sign}${node.deltaSharePct.toFixed(2)}pp)`;
+      const rowIdx = icicle ? node.depth : (totalDepth - 1 - node.depth);
+      const y = headerH + rowIdx * rowHeight;
+      const x = padX + xOffset;
+      const fill = node.depth === 0 ? '#27312e' : deltaColor(node.deltaTotal, diff.maxAbsDeltaTotal);
+      const sign = node.deltaTotal > 0 ? '+' : '';
+      const tip = `${node.path || 'all'} | before=${node.beforeTotal.toFixed(1)} | after=${node.afterTotal.toFixed(1)} | delta=${sign}${node.deltaTotal.toFixed(1)} (${sign}${node.deltaSharePct.toFixed(2)}pp)`;
 
-    let label = '';
-    if (w > 46) {
-      const maxChars = Math.floor((w - 10) / 7);
-      const rawName = node.name.length > maxChars ? `${node.name.slice(0, Math.max(1, maxChars - 1))}...` : node.name;
-      label = `<text x="${(x + 5).toFixed(1)}" y="${(y + rowHeight - 7).toFixed(1)}" fill="#e3e2da" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">${escapeXml(rawName)}</text>`;
-    }
+      let label = '';
+      if (w > 46) {
+        const maxChars = Math.floor((w - 10) / 7);
+        const rawName = node.name.length > maxChars ? `${node.name.slice(0, Math.max(1, maxChars - 1))}...` : node.name;
+        label = `<text x="${(x + 5).toFixed(1)}" y="${(y + rowHeight - 7).toFixed(1)}" fill="#e3e2da" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11">${escapeXml(rawName)}</text>`;
+      }
 
-    rects.push(
-      `<g class="tc-frame"><title>${escapeXml(tip)}</title><rect x="${x.toFixed(1)}" y="${y}" width="${Math.max(1, w - 1).toFixed(1)}" height="${rowHeight - 2}" rx="2" fill="${fill}" stroke="#161c1a" stroke-width="0.75"/>${label}</g>`
-    );
+      rects.push(
+        `<g class="tc-frame"><title>${escapeXml(tip)}</title><rect x="${x.toFixed(1)}" y="${y}" width="${Math.max(1, w - 1).toFixed(1)}" height="${rowHeight - 2}" rx="2" fill="${fill}" stroke="#161c1a" stroke-width="0.75"/>${label}</g>`
+      );
 
-    let childX = xOffset;
-    for (const child of node.childrenList || []) {
-      const childSpan = Math.max(child.afterTotal, child.beforeTotal);
-      walk(child, childX, childSpan);
-      childX += (childSpan / scaleTotal) * chartWidth;
+      const childEntries = [];
+      let childX = xOffset;
+      for (const child of node.childrenList || []) {
+        const childSpan = Math.max(child.afterTotal, child.beforeTotal);
+        childEntries.push([child, childX]);
+        childX += (childSpan / scaleTotal) * chartWidth;
+      }
+      for (let i = childEntries.length - 1; i >= 0; i--) {
+        stack.push(childEntries[i]);
+      }
     }
   }
 
-  walk(diff.root, 0, Math.max(diff.root.beforeTotal, diff.root.afterTotal));
+  walk(diff.root);
 
   const overallSign = diff.overallDelta > 0 ? '+' : '';
   const subtitle = `Before: ${diff.beforeTotal.toFixed(0)} ${diff.unit} | After: ${diff.afterTotal.toFixed(0)} ${diff.unit} | Net: ${overallSign}${diff.overallDeltaPct.toFixed(1)}%`;
