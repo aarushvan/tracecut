@@ -472,3 +472,11 @@ test('CLI exits 1 for invalid regression flags and malformed profiles', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('folded stacks whose first frame starts with a bracket are not treated as JSON', () => {
+  const parsed = parseProfile('[unknown];main;leaf 5\n');
+  assert.equal(parsed.format, 'folded');
+  assert.equal(parsed.totalWeight, 5);
+  assert.deepEqual([...parsed.stacks], [['[unknown];main;leaf', 5]]);
+  assert.throws(() => parseProfile('[{"nodes": ['), /Malformed JSON profile/);
+});

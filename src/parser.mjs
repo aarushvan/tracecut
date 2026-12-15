@@ -343,6 +343,13 @@ export function parseProfile(input, options = {}) {
     try {
       parsed = JSON.parse(trimmed);
     } catch (err) {
+      if (trimmed.startsWith('[')) {
+        try {
+          return parseFolded(text);
+        } catch {
+          // Fall through to the JSON error below.
+        }
+      }
       throw new Error(`Malformed JSON profile: ${err.message}`);
     }
     if (Array.isArray(parsed) || (parsed && Array.isArray(parsed.traceEvents))) {
