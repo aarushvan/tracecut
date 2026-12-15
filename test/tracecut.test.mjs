@@ -507,3 +507,10 @@ test('deep folded stacks diff and render without stack overflow', () => {
   });
   assert.match(svg, /<\/svg>$/);
 });
+
+test('CLI --version matches package.json', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../package.json'), 'utf8'));
+  const res = spawnSync(process.execPath, [CLI_PATH, '--version'], { encoding: 'utf8' });
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout.trim(), pkg.version);
+});

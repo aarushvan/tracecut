@@ -6,7 +6,7 @@ import { parseProfile } from '../src/parser.mjs';
 import { diffProfiles, summarizeProfile } from '../src/diff.mjs';
 import { renderDiffSvg } from '../src/svg-export.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 function usage() {
   return `tracecut v${VERSION} — local-first differential flamegraph profiler
